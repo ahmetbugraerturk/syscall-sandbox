@@ -1,0 +1,34 @@
+# Personal notes
+part0-rules.txt
+part1.txt
+part2.txt
+part3.txt
+part4.txt
+
+# Known executable targets
+/sandbox
+/monitor
+/bpf-bridge
+/syscall_tester
+
+# CMake out-of-source build artifacts
+/build/
+
+# eBPF build artifacts
+/ebpf/vmlinux.h
+/ebpf/*.o
+
+# Kernel module build artifacts
+/module/*.o
+/module/*.ko
+/module/*.mod
+/module/*.mod.c
+/module/*.mod.o
+/module/Module.symvers
+/module/modules.order
+/module/.*.cmd
+/module/.tmp_versions/
+
+# Generic local binaries and dumps
+*.out
+*.core
