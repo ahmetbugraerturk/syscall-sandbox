@@ -207,9 +207,23 @@ static int __init sandbox_init(void)
     pr_info("sandbox: loaded\n");
     return 0;
 }
-
+//bur
 static void __exit sandbox_exit(void)
 {
+    struct syscall_node *sn, *sn_tmp;
+    struct pid_node *pn, *pn_tmp;
+
+    mutex_lock(&sandbox_lock);
+    list_for_each_entry_safe(sn, sn_tmp, &blocked_syscalls, list) {
+        list_del(&sn->list);
+        kfree(sn);
+    }
+    list_for_each_entry_safe(pn, pn_tmp, &tracked_pids, list) {
+        list_del(&pn->list);
+        kfree(pn);
+    }
+    mutex_unlock(&sandbox_lock);
+
     if (sandbox_proc_entry) {
         proc_remove(sandbox_proc_entry);
     }
