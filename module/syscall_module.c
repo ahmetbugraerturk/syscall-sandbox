@@ -207,7 +207,7 @@ static int __init sandbox_init(void)
     pr_info("sandbox: loaded\n");
     return 0;
 }
-//bur
+//The last commit doesnt have cleanup, could result with leakage. Fixing now...
 static void __exit sandbox_exit(void)
 {
     struct syscall_node *sn, *sn_tmp;
