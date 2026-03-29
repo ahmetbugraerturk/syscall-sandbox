@@ -39,6 +39,7 @@
 #include <bpf/libbpf.h>
 
 #define DEFAULT_MAP_PATH  "/sys/fs/bpf/tracked_pids"
+#define DEFAULT_SYSCALLS_MAP_PATH "/sys/fs/bpf/watched_syscalls"
 #define DEFAULT_PROC_PATH "/proc/syscall_sandbox"
 
 static volatile int running = 1;
@@ -90,6 +91,7 @@ int main(int argc, char *argv[])
     const char *map_path = DEFAULT_MAP_PATH;
     const char *proc_path = DEFAULT_PROC_PATH;
     int map_fd = -1;
+    int syscalls_map_fd = -1;
     FILE *proc_file = NULL;
     int ret = 1;
 
@@ -149,7 +151,16 @@ int main(int argc, char *argv[])
 
     printf("[bpf-bridge] Got map fd: %d\n", map_fd);
 
-    /* Pass fd to kernel module */
+    /* Open the pinned syscalls BPF map */
+    syscalls_map_fd = bpf_obj_get(DEFAULT_SYSCALLS_MAP_PATH);
+    if (syscalls_map_fd < 0) {
+        fprintf(stderr, "Error: Failed to open syscalls BPF map: %s\n", strerror(errno));
+        goto cleanup;
+    }
+
+    printf("[bpf-bridge] Got syscalls map fd: %d\n", syscalls_map_fd);
+
+    /* Pass fds to kernel module */
     printf("[bpf-bridge] Passing fd to kernel module via %s\n", proc_path);
     proc_file = fopen(proc_path, "w");
     if (!proc_file) {
@@ -158,8 +169,21 @@ int main(int argc, char *argv[])
         goto cleanup;
     }
 
-    if (fprintf(proc_file, "setmap %d\n", map_fd) < 0) {
-        fprintf(stderr, "Error: Failed to write setmap command: %s\n", strerror(errno));
+    if (fprintf(proc_file, "setmap_pids %d\n", map_fd) < 0) {
+        fprintf(stderr, "Error: Failed to write setmap_pids command: %s\n", strerror(errno));
+        goto cleanup;
+    }
+    fclose(proc_file);
+    proc_file = NULL;
+
+    proc_file = fopen(proc_path, "w");
+    if (!proc_file) {
+        fprintf(stderr, "Error: Failed to open %s: %s\n", proc_path, strerror(errno));
+        goto cleanup;
+    }
+
+    if (fprintf(proc_file, "setmap_syscalls %d\n", syscalls_map_fd) < 0) {
+        fprintf(stderr, "Error: Failed to write setmap_syscalls command: %s\n", strerror(errno));
         goto cleanup;
     }
     fclose(proc_file);
@@ -190,6 +214,8 @@ cleanup:
         fclose(proc_file);
     if (map_fd >= 0)
         close(map_fd);
+    if (syscalls_map_fd >= 0)
+        close(syscalls_map_fd);
 
     printf("[bpf-bridge] Integration disconnected.\n");
     return ret;
