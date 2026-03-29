@@ -7,6 +7,11 @@
 #include <linux/mutex.h>
 #include <linux/list.h>
 #include <linux/slab.h>
+#include <linux/sched.h>
+#include <linux/tracepoint.h>
+#include <trace/events/sched.h>
+#include <linux/bpf.h>
+#include <linux/fdtable.h>
 
 
 // Lock to protect both lists  (adviced by chatGPT to avoid deadlocks)
@@ -30,6 +35,122 @@ struct pid_node {
 static LIST_HEAD(blocked_syscalls);
 static LIST_HEAD(tracked_pids);
 
+// Store references to the BPF maps (resolved from fd at setmap time)
+static struct bpf_map *pids_map;
+static struct bpf_map *syscalls_map;
+
+// Runtime-resolved tracepoint pointers (looked up at init)
+static struct tracepoint *tp_fork;
+static struct tracepoint *tp_exit;
+
+// --- PID list helpers (caller must hold sandbox_lock) ---
+
+static bool tracked_pid_exists_nolock(pid_t pid)
+{
+    struct pid_node *pn;
+
+    list_for_each_entry(pn, &tracked_pids, list) {
+        if (pn->pid == pid)
+            return true;
+    }
+    return false;
+}
+
+static int add_tracked_pid_nolock(pid_t pid)
+{
+    struct pid_node *new_node;
+
+    if (pid <= 0 || tracked_pid_exists_nolock(pid))
+        return 0;
+
+    new_node = kmalloc(sizeof(*new_node), GFP_ATOMIC);
+    if (!new_node)
+        return -ENOMEM;
+
+    new_node->pid = pid;
+    INIT_LIST_HEAD(&new_node->list);
+    list_add_tail(&new_node->list, &tracked_pids);
+    return 0;
+}
+
+static void remove_tracked_pid_nolock(pid_t pid)
+{
+    struct pid_node *pn, *tmp;
+
+    list_for_each_entry_safe(pn, tmp, &tracked_pids, list) {
+        if (pn->pid == pid) {
+            list_del(&pn->list);
+            kfree(pn);
+            return;
+        }
+    }
+}
+
+// --- Tracepoint probe callbacks ---
+
+static void sandbox_fork_probe(void *ignore, struct task_struct *parent,
+                               struct task_struct *child)
+{
+    pid_t ppid, cpid;
+    __u32 key;
+    __u32 val = 1;
+
+    if (!parent || !child)
+        return;
+
+    ppid = task_pid_nr(parent);
+    cpid = task_pid_nr(child);
+    if (cpid <= 0)
+        return;
+
+    mutex_lock(&sandbox_lock);
+    if (tracked_pid_exists_nolock(ppid)) {
+        add_tracked_pid_nolock(cpid);
+        // Also add child PID to the eBPF map so the monitor sees it
+        if (pids_map) {
+            key = cpid;
+            pids_map->ops->map_update_elem(pids_map, &key, &val, BPF_ANY);
+        }
+        pr_info("sandbox: fork tracked %d -> %d\n", ppid, cpid);
+    }
+    mutex_unlock(&sandbox_lock);
+}
+
+static void sandbox_exit_probe(void *ignore, struct task_struct *task)
+{
+    pid_t pid;
+    __u32 key;
+
+    if (!task)
+        return;
+
+    pid = task_pid_nr(task);
+    if (pid <= 0)
+        return;
+
+    mutex_lock(&sandbox_lock);
+    if (tracked_pid_exists_nolock(pid)) {
+        remove_tracked_pid_nolock(pid);
+        // Also remove from eBPF map so the monitor stops watching it
+        if (pids_map) {
+            key = pid;
+            pids_map->ops->map_delete_elem(pids_map, &key);
+        }
+        pr_info("sandbox: exit removed %d\n", pid);
+    }
+    mutex_unlock(&sandbox_lock);
+}
+
+// --- Runtime tracepoint discovery ---
+
+static void find_tracepoint(struct tracepoint *tp, void *priv)
+{
+    if (!strcmp(tp->name, "sched_process_fork"))
+        tp_fork = tp;
+    else if (!strcmp(tp->name, "sched_process_exit"))
+        tp_exit = tp;
+}
+
 //now, I need to add show-open-write:
 
 
@@ -52,7 +173,10 @@ static int sandbox_proc_show(struct seq_file *m, void *v)
     list_for_each_entry(sn, &blocked_syscalls, list)
         sc_count++;
 
-    seq_puts(m, "BPF map: not attached\n");
+    if (pids_map && syscalls_map)
+        seq_puts(m, "BPF map: attached\n");
+    else
+        seq_puts(m, "BPF map: not attached\n");
     seq_printf(m, "Tracked PIDs (%d):\n", pid_count);
     list_for_each_entry(pn, &tracked_pids, list)
         seq_printf(m, "%d\n", pn->pid);
@@ -178,6 +302,68 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
         mutex_unlock(&sandbox_lock);
         return count;
     }
+    //This will check if the input starts with "setmap_pids"
+    //It resolves the fd to a struct bpf_map * pointer and holds a reference
+    
+    if (strncmp(buf, "setmap_pids ", 12) == 0) {
+        int fd;
+        struct fd f;
+        struct bpf_map *map;
+
+        if (kstrtoint(buf + 12, 10, &fd) < 0 || fd < 0)
+            return -EINVAL;
+
+        f = fdget(fd);
+        if (fd_empty(f))
+            return -EBADF;
+
+        map = fd_file(f)->private_data;
+        if (!map) {
+            fdput(f);
+            return -EINVAL;
+        }
+
+        bpf_map_inc(map);
+        fdput(f);
+
+        mutex_lock(&sandbox_lock);
+        if (pids_map)
+            bpf_map_put(pids_map);
+        pids_map = map;
+        mutex_unlock(&sandbox_lock);
+        pr_info("sandbox: pids map attached (fd %d)\n", fd);
+        return count;
+    }
+    //Same as above but for watched_syscalls map
+    if (strncmp(buf, "setmap_syscalls ", 15) == 0) {
+        int fd;
+        struct fd f;
+        struct bpf_map *map;
+
+        if (kstrtoint(buf + 15, 10, &fd) < 0 || fd < 0)
+            return -EINVAL;
+
+        f = fdget(fd);
+        if (fd_empty(f))
+            return -EBADF;
+
+        map = fd_file(f)->private_data;
+        if (!map) {
+            fdput(f);
+            return -EINVAL;
+        }
+
+        bpf_map_inc(map);
+        fdput(f);
+
+        mutex_lock(&sandbox_lock);
+        if (syscalls_map)
+            bpf_map_put(syscalls_map);
+        syscalls_map = map;
+        mutex_unlock(&sandbox_lock);
+        pr_info("sandbox: syscalls map attached (fd %d)\n", fd);
+        return count;
+    }
 
     return -EINVAL;
 }
@@ -199,9 +385,30 @@ static struct proc_dir_entry *sandbox_proc_entry;
 
 static int __init sandbox_init(void)
 {
+    int ret;
+
     sandbox_proc_entry = proc_create("syscall_sandbox", 0666, NULL, &sandbox_proc_ops);
     if (!sandbox_proc_entry) {
         return -ENOMEM;
+    }
+
+    /* Look up tracepoints by name at runtime */
+    for_each_kernel_tracepoint(find_tracepoint, NULL);
+
+    if (tp_fork) {
+        ret = tracepoint_probe_register(tp_fork, sandbox_fork_probe, NULL);
+        if (ret)
+            pr_warn("sandbox: failed to register fork probe (%d)\n", ret);
+    } else {
+        pr_warn("sandbox: sched_process_fork tracepoint not found\n");
+    }
+
+    if (tp_exit) {
+        ret = tracepoint_probe_register(tp_exit, sandbox_exit_probe, NULL);
+        if (ret)
+            pr_warn("sandbox: failed to register exit probe (%d)\n", ret);
+    } else {
+        pr_warn("sandbox: sched_process_exit tracepoint not found\n");
     }
     
     pr_info("sandbox: loaded\n");
@@ -213,6 +420,12 @@ static void __exit sandbox_exit(void)
     struct syscall_node *sn, *sn_tmp;
     struct pid_node *pn, *pn_tmp;
 
+    if (tp_fork)
+        tracepoint_probe_unregister(tp_fork, sandbox_fork_probe, NULL);
+    if (tp_exit)
+        tracepoint_probe_unregister(tp_exit, sandbox_exit_probe, NULL);
+    tracepoint_synchronize_unregister();
+
     mutex_lock(&sandbox_lock);
     list_for_each_entry_safe(sn, sn_tmp, &blocked_syscalls, list) {
         list_del(&sn->list);
@@ -221,6 +434,14 @@ static void __exit sandbox_exit(void)
     list_for_each_entry_safe(pn, pn_tmp, &tracked_pids, list) {
         list_del(&pn->list);
         kfree(pn);
+    }
+    if (pids_map) {
+        bpf_map_put(pids_map);
+        pids_map = NULL;
+    }
+    if (syscalls_map) {
+        bpf_map_put(syscalls_map);
+        syscalls_map = NULL;
     }
     mutex_unlock(&sandbox_lock);
 
