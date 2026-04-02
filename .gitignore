@@ -5,6 +5,10 @@ part2.txt
 part3.txt
 part4.txt
 
+# IDE files
+.vscode/
+.vscode/*
+
 # Known executable targets
 /sandbox
 /monitor

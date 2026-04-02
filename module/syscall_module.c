@@ -248,6 +248,13 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
         INIT_LIST_HEAD(&new_node->list);
         list_add_tail(&new_node->list, &blocked_syscalls);
 
+        // I added this to update eBPF
+        if (syscalls_map) {
+            __u32 key = nr;
+            __u32 val = 1;
+            syscalls_map->ops->map_update_elem(syscalls_map, &key, &val, BPF_ANY);
+        }
+
         mutex_unlock(&sandbox_lock);
         return count;
     }
@@ -264,6 +271,13 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
             if (cur->nr == nr) {
                 list_del(&cur->list);
                 kfree(cur);
+
+                // I added this to update eBPF
+                if (syscalls_map) {
+                    __u32 key = nr;
+                    syscalls_map->ops->map_delete_elem(syscalls_map, &key);
+                }
+
                 mutex_unlock(&sandbox_lock);
                 return count;
             }
@@ -299,6 +313,12 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
         INIT_LIST_HEAD(&new_node->list);
         list_add_tail(&new_node->list, &tracked_pids);
 
+        if (pids_map) {
+            __u32 key = pid_val;
+            __u32 val = 1;
+            pids_map->ops->map_update_elem(pids_map, &key, &val, BPF_ANY);
+        }
+
         mutex_unlock(&sandbox_lock);
         return count;
     }
@@ -314,10 +334,10 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
             return -EINVAL;
 
         f = fdget(fd);
-        if (fd_empty(f))
+        if (!f.file) // fd_empty(f)
             return -EBADF;
 
-        map = fd_file(f)->private_data;
+        map = f.file->private_data; // fd_file(f)
         if (!map) {
             fdput(f);
             return -EINVAL;
@@ -335,19 +355,19 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
         return count;
     }
     //Same as above but for watched_syscalls map
-    if (strncmp(buf, "setmap_syscalls ", 15) == 0) {
+    if (strncmp(buf, "setmap_syscalls ", 16) == 0) {
         int fd;
         struct fd f;
         struct bpf_map *map;
 
-        if (kstrtoint(buf + 15, 10, &fd) < 0 || fd < 0)
+        if (kstrtoint(buf + 16, 10, &fd) < 0 || fd < 0)
             return -EINVAL;
 
         f = fdget(fd);
-        if (fd_empty(f))
+        if (!f.file) // fd_empty(f)
             return -EBADF;
 
-        map = fd_file(f)->private_data;
+        map = f.file->private_data; // fd_file(f)
         if (!map) {
             fdput(f);
             return -EINVAL;
