@@ -15,6 +15,9 @@ part4.txt
 /bpf-bridge
 /syscall_tester
 
+# Uncompressed challenge files
+/challenges/
+
 # CMake out-of-source build artifacts
 /build/
 

@@ -21,10 +21,34 @@
     #define RET_REG regs[0]
 #endif
 
+typedef struct {
+    pid_t pid;
+    bool is_blocked;
+    long long curr_blocked;
+} pstate;
+
+pstate tracked_processes[1024];
+int num_processes = 0;
+
+pstate* get_pstate(pid_t pid) {
+    for (int i = 0; i<num_processes; i++) {
+        if (tracked_processes[i].pid == pid) {
+            return &tracked_processes[i];
+        }
+    }
+
+    tracked_processes[num_processes].pid = pid;
+    tracked_processes[num_processes].is_blocked = false;
+    tracked_processes[num_processes].curr_blocked = -1;
+    return &tracked_processes[num_processes++];
+}
+
 int main(int argc, char *argv[])
 {
     int kill_mode = 0;
-    int blocked_syscall = -1;
+    int c_flag = 0;
+    int blocked_syscalls[128];
+    int num_blocked = 0;
     char *program = NULL;
     char **prog_argv = NULL;
 
@@ -35,9 +59,13 @@ int main(int argc, char *argv[])
         int i = 1;
         for (; i < argc; i++) {
             if (strcmp(argv[i], "-b") == 0 && i + 1 < argc) {
-                blocked_syscall = atoi(argv[++i]);
+                if (num_blocked < 128){
+                    blocked_syscalls[num_blocked++] = atoi(argv[++i]);
+                }
             } else if (strcmp(argv[i], "-k") == 0) {
                 kill_mode = 1;
+            } else if (strcmp(argv[i], "-c") == 0) {
+                c_flag = 1;
             } else if (strcmp(argv[i], "--")==0) {
                 i++; 
                 break;
@@ -71,7 +99,13 @@ int main(int argc, char *argv[])
     int status;
     waitpid(child, &status, 0);
 
-    ptrace(PTRACE_SETOPTIONS, child, 0, PTRACE_O_TRACESYSGOOD);
+    long ptrace_opts = PTRACE_O_TRACESYSGOOD;
+    
+    if (c_flag) {
+        ptrace_opts |= PTRACE_O_TRACEFORK | PTRACE_O_TRACEVFORK | PTRACE_O_TRACECLONE;
+    }
+    
+    ptrace(PTRACE_SETOPTIONS, child, 0, ptrace_opts);
 
 
     struct user_regs_struct regs;
@@ -80,65 +114,98 @@ int main(int argc, char *argv[])
     iov.iov_base = &regs;
     iov.iov_len = sizeof(regs);
 
-    bool is_blocked = false;
+    get_pstate(child);
+    ptrace(PTRACE_SYSCALL, child, NULL, NULL);
 
     while(1){
-        if(ptrace(PTRACE_SYSCALL, child, NULL, NULL)<0) break;
-        waitpid(child, &status, 0);
+        pid_t curr_pid = waitpid(-1, &status, __WALL);
 
-        if (WIFEXITED(status)) break;
+        if (curr_pid == -1){
+            if (errno == ECHILD) break;
+            continue;
+        }
 
-        if (WIFSTOPPED(status) && WSTOPSIG(status) == (SIGTRAP | 0x80)) {
+        if (WIFEXITED(status)) continue;;
 
-            struct __ptrace_syscall_info info;
+        if (WIFSTOPPED(status)) {
 
-            if (ptrace(PTRACE_GET_SYSCALL_INFO, child, sizeof(info), &info) != -1) {
+            int event = status >> 16;
+            if (c_flag && (event == PTRACE_EVENT_FORK || event == PTRACE_EVENT_VFORK || event == PTRACE_EVENT_CLONE)){
+                unsigned long new_pid;
+                ptrace(PTRACE_GETEVENTMSG, curr_pid, NULL, &new_pid);
 
-                if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
-                    ptrace(PTRACE_GETREGSET, child, NT_PRSTATUS, &iov);
+                printf("[sandbox] child pid: %lu\n", new_pid);
 
-                    if ((long long)regs.SYSCALL_REG == (long long)blocked_syscall) {
-                        is_blocked = true;
-                        regs.SYSCALL_REG = -1;
-                        #if defined(__x86_64__)
-                            // x86_64 (Intel/AMD)
-                            ptrace(PTRACE_SETREGSET, child, NT_PRSTATUS, &iov);
-                        #elif defined(__aarch64__)
-                            // ARM64 (Apple Silicon)
-                            int cancel_sys = -1;
-                            struct iovec sys_iov;
-                            sys_iov.iov_base = &cancel_sys;
-                            sys_iov.iov_len = sizeof(cancel_sys);
-                            ptrace(PTRACE_SETREGSET, child, NT_ARM_SYSTEM_CALL, &sys_iov);
-                        #endif
-                        
+                get_pstate((pid_t)new_pid);
+                ptrace(PTRACE_SETOPTIONS, (pid_t)new_pid, 0, ptrace_opts);
+                ptrace(PTRACE_SYSCALL, (pid_t)new_pid, NULL, NULL);
+                ptrace(PTRACE_SYSCALL, curr_pid, NULL, NULL);
+                continue;
+            }
 
-                        if(kill_mode) {
-                            printf("[sandbox] KILLED (syscall %lld)\n", (long long)blocked_syscall);
-                            kill(child, SIGKILL);
-                            break;
+            if (WSTOPSIG(status) == (SIGTRAP | 0x80)){
+
+                pstate *pstate = get_pstate(curr_pid);
+                struct __ptrace_syscall_info info;
+
+                if (ptrace(PTRACE_GET_SYSCALL_INFO, curr_pid, sizeof(info), &info) != -1) {
+
+                    if (info.op == PTRACE_SYSCALL_INFO_ENTRY) {
+                        ptrace(PTRACE_GETREGSET, curr_pid, NT_PRSTATUS, &iov);
+
+                        long long sys_nr = regs.SYSCALL_REG;
+                        bool match = false;
+
+                        for (int j = 0; j< num_blocked; j++){
+                            if (sys_nr == blocked_syscalls[j]){
+                                match = true;
+                                pstate->curr_blocked = sys_nr;
+                                break;
+                            }
                         }
-                    } else {
-                        is_blocked=false;
-                    }
-                } else if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
-                    if(is_blocked){
-                        ptrace(PTRACE_GETREGSET, child, NT_PRSTATUS, &iov);
-                        regs.RET_REG = -ENOSYS;
-                        #if defined(__x86_64__)
-                            // x86_64 (Intel/AMD)
-                            ptrace(PTRACE_SETREGSET, child, NT_PRSTATUS, &iov);
-                        #elif defined(__aarch64__)
-                            // ARM64 (Apple Silicon)
-                            ptrace(PTRACE_SETREGSET, child, NT_PRSTATUS, &iov);
-                        #endif                    
-                        fprintf(stderr, "[sandbox] Blocked syscall %lld \n", (long long)blocked_syscall);
+                        if (match) {
+                            pstate->is_blocked = true;
+                            regs.SYSCALL_REG = -1;
+                            #if defined(__x86_64__)
+                                // x86_64 (Intel/AMD)
+                                ptrace(PTRACE_SETREGSET, curr_pid, NT_PRSTATUS, &iov);
+                            #elif defined(__aarch64__)
+                                // ARM64 (Apple Silicon)
+                                int cancel_sys = -1;
+                                struct iovec sys_iov;
+                                sys_iov.iov_base = &cancel_sys;
+                                sys_iov.iov_len = sizeof(cancel_sys);
+                                ptrace(PTRACE_SETREGSET, curr_pid, NT_ARM_SYSTEM_CALL, &sys_iov);
+                            #endif
+                            
+
+                            if(kill_mode) {
+                                printf("[sandbox] KILLED (syscall %lld)\n", pstate->curr_blocked);
+                                kill(curr_pid, SIGKILL);
+                                break;
+                            }
+                        } else {
+                            pstate->is_blocked=false;
+                        }
+                    } else if (info.op == PTRACE_SYSCALL_INFO_EXIT) {
+                        if(pstate->is_blocked){
+                            ptrace(PTRACE_GETREGSET, curr_pid, NT_PRSTATUS, &iov);
+                            regs.RET_REG = -ENOSYS;
+                            #if defined(__x86_64__)
+                                // x86_64 (Intel/AMD)
+                                ptrace(PTRACE_SETREGSET, curr_pid, NT_PRSTATUS, &iov);
+                            #elif defined(__aarch64__)
+                                // ARM64 (Apple Silicon)
+                                ptrace(PTRACE_SETREGSET, curr_pid, NT_PRSTATUS, &iov);
+                            #endif                    
+                            fprintf(stderr, "[sandbox] Blocked syscall %lld \n", pstate->curr_blocked);
+                        }
                     }
                 }
             }
-
         }
         
+        ptrace(PTRACE_SYSCALL, curr_pid, NULL, NULL);
     }
 
     return 0;
