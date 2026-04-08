@@ -44,7 +44,7 @@ int main(int argc, char *argv[]) {
 
     // get file descriptors for the maps defined in monitor.bpf.c
     pids_fd = bpf_object__find_map_fd_by_name(obj, "tracked_pids");
-    sys_fd = bpf_object__find_map_fd_by_name(obj, "watched_syscalls");
+    sys_fd = bpf_object__find_map_fd_by_name(obj, "tracked_syscalls");
     unsigned char val = 1;
 
     // set the maps according to arguments

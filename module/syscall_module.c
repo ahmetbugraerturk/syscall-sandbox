@@ -334,10 +334,10 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
             return -EINVAL;
 
         f = fdget(fd);
-        if (!f.file) // fd_empty(f)
+        if (fd_empty(f))
             return -EBADF;
 
-        map = f.file->private_data; // fd_file(f)
+        map = fd_file(f)->private_data;
         if (!map) {
             fdput(f);
             return -EINVAL;
@@ -364,10 +364,10 @@ static ssize_t sandbox_proc_write(struct file *file, const char __user *ubuf,
             return -EINVAL;
 
         f = fdget(fd);
-        if (!f.file) // fd_empty(f)
+        if (fd_empty(f))
             return -EBADF;
 
-        map = f.file->private_data; // fd_file(f)
+        map = fd_file(f)->private_data;
         if (!map) {
             fdput(f);
             return -EINVAL;
