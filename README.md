@@ -326,4 +326,4 @@ sudo ./build/sandbox -b 161 -- chroot challenges/x86_64-rootfs ./breakout
 
 ## License
 
-Course project — COMP304 Operating Systems, Koç University, Spring 2025.
+Course project — COMP304 Operating Systems, Koç University, Spring 2026.
