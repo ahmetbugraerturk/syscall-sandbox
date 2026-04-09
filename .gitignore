@@ -9,6 +9,9 @@ part4.txt
 .vscode/
 .vscode/*
 
+# macOS file
+.DS_Store
+
 # Known executable targets
 /sandbox
 /monitor
