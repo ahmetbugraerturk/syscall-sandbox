@@ -8,6 +8,10 @@ A Linux syscall sandbox system built from three cooperating components: an eBPF-
 
 Tested on **Linux 6.17.0-19-generic (x86_64)**.
 
+**GitHub Repository:** <https://github.com/KocUniversity/project-2-syscall-sandbox-group-22>
+
+**Report:** [Report](https://github.com/KocUniversity/project-2-syscall-sandbox-group-22/blob/main/Report.pdf)
+
 ---
 
 ## Architecture
@@ -321,6 +325,25 @@ sudo ./build/sandbox -b 161 -- chroot challenges/x86_64-rootfs ./breakout
     ├── single-process/         # dialer, leaky
     └── multi-process/          # hydra, mole
 ```
+---
+
+# References
+
+During the development and documentation phases of this project, Google
+Gemini and Anthropic Claude were utilized as supplementary resources.
+Their contributions were strictly limited to the following areas:
+
+* Proofreading the README.md file and this final project report.
+* The mapping of ARM64 and x86 64 registers, and drafting the corresponding C macros to handle cross-architecture compatibility seamlessly.
+* Documentation, struct definitions, and the usage of specific packages
+and headers researched include:
+  * <bpf/bpf helpers.h>
+  * <bpf/bpf tracing.h>
+  * <bpf/bpf.h>
+  * <bpf/libbpf.h>
+  * <sys/ptrace.h>
+  * <sys/uio.h>:
+  * <elf.h>
 
 ---
 
