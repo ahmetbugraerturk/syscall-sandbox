@@ -1,4 +1,3 @@
-[![Review Assignment Due Date](https://classroom.github.com/assets/deadline-readme-button-22041afd0340ce965d47ae6ef1cefeee28c7c493a6346c4f15d667ab976d596c.svg)](https://classroom.github.com/a/nyiCfx6J)
 # COMP304 Project 2: Syscall Sandbox
 
 **Ege Yiğit Erbil & Ahmet Buğra Ertürk**
@@ -8,9 +7,7 @@ A Linux syscall sandbox system built from three cooperating components: an eBPF-
 
 Tested on **Linux 6.17.0-19-generic (x86_64)**.
 
-**GitHub Repository:** <https://github.com/KocUniversity/project-2-syscall-sandbox-group-22>
-
-**Report:** [Report](https://github.com/KocUniversity/project-2-syscall-sandbox-group-22/blob/main/Report.pdf)
+**Report:** [Report](https://github.com/ahmetbugraerturk/syscall-sandbox/blob/main/Report.pdf)
 
 ---
 
